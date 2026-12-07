@@ -301,17 +301,20 @@ function fallbackGraceMs(): number {
 	const raw = Number(process.env.LIMEN_WAKE_FALLBACK_MS);
 	return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_FALLBACK_GRACE_MS;
 }
-export function sessionOwnsJobs(jobs: string, session: string): boolean {
+export function subscribedWakeRepositories(jobs: string, session: string): ReadonlySet<string> {
+	const repositories = new Set<string>();
 	try {
 		for (const id of readdirSync(jobs)) {
-			if (existsSync(join(jobs, id, "notify", "subscribers", session))) {
-				return true;
+			const job = join(jobs, id);
+			// A standalone plant has no repo marker and keeps its own fallback scope.
+			if (subscribed(job, session)) {
+				repositories.add(text(join(job, "repo")));
 			}
 		}
 	} catch {
 		// Missing jobs directory means this session owns nothing here.
 	}
-	return false;
+	return repositories;
 }
 function isAdvisorySlot(slot: string): boolean {
 	return slot.startsWith("_advisory.");

@@ -20,6 +20,7 @@ import {
 	type Plant,
 	plant,
 	release,
+	repository,
 	spawnJob,
 	until,
 	waitJob,
@@ -32,12 +33,18 @@ let coord = "";
 const sessions: ChildProcess[] = [];
 
 /** A coordinator session: the fake engine with the real wake hook, running `script` as PI_SESSION_ID `session`. */
-function coordinator(name: string, session: string, script: string, env: Record<string, string> = {}): string {
+function coordinator(
+	name: string,
+	session: string,
+	script: string,
+	env: Record<string, string> = {},
+	cwd = p.root,
+): string {
 	const dir = join(p.parent, name);
 	mkdirSync(dir);
 	writeFileSync(join(dir, "task.md"), script);
 	const args = ["--session-dir", join(dir, "session"), "--extension", WAKE_HOOK, `@${join(dir, "task.md")}`];
-	const options = { cwd: p.root, env: { ...p.env, ...env, PI_SESSION_ID: session }, stdio: "ignore" } as const;
+	const options = { cwd, env: { ...p.env, ...env, PI_SESSION_ID: session }, stdio: "ignore" } as const;
 	sessions.push(spawn(join(p.bin, "pi"), args, options));
 	return dir;
 }
@@ -224,4 +231,32 @@ test("an idle owner hears a job whose session is gone through one fallback wake 
 	const orphan = job("say gone", "f orphan", [], { PI_SESSION_ID: "gone" });
 	await delivered([orphan], "_fallback");
 	wokeOnce({ orphan }, [owner]);
+});
+
+test("fallback wakes stay in their repository in a shared workspace", async () => {
+	const cwd = join(p.parent, "workspace");
+	await Promise.all(["gw", "ags"].map((repo) => repository(join(cwd, repo))));
+	assert.equal(limen(p, ["workspace", "init"], { cwd }).status, 0);
+	const jobs = join(cwd, ".limen/jobs");
+	const env = { LIMEN_WAKE_FALLBACK_MS: "50" };
+	const listener = (repo: string) => coordinator(`${repo}-listener`, repo, "block\n", env, cwd);
+	const launch = (repo: string, session: string, label: string) =>
+		spawnJob(p, "say complete", [...ROUTE, "--repo", repo, "--label", label], {
+			cwd,
+			env: { PI_SESSION_ID: session },
+		});
+	const receipt = (id: string, slot: string) => until(jobs, () => existsSync(join(jobs, id, "notify/delivered", slot)));
+	const gw = listener("gw");
+	await receipt(launch("gw", "gw", "GW subscription"), "gw");
+	const agsOrphan = launch("ags", "gone-ags", "AGS fallback");
+	assert.equal(waitJob(p, agsOrphan, { cwd }), "done");
+	const gwOrphan = launch("gw", "gone-gw", "GW fallback");
+	await receipt(gwOrphan, "_fallback");
+	assert.equal(wakes(gw, gwOrphan).length, 1);
+	assert.deepEqual(wakes(gw, agsOrphan), []);
+	const ags = listener("ags");
+	await receipt(launch("ags", "ags", "AGS subscription"), "ags");
+	await receipt(agsOrphan, "_fallback");
+	assert.equal(wakes(ags, agsOrphan).length, 1);
+	assert.deepEqual(wakes(gw, agsOrphan), []);
 });

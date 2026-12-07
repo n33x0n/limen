@@ -43,8 +43,8 @@ import {
 	recoverClaims,
 	refreshClaim,
 	routable,
-	sessionOwnsJobs,
 	subscribed,
+	subscribedWakeRepositories,
 	subscribeSession,
 } from "../src/job/wake-delivery.ts";
 import { advisoryWake, completionWake } from "../src/job/wake-text.ts";
@@ -149,14 +149,14 @@ export default function limenWake(pi: PiApi): void {
 	// Records with nothing left to deliver here, oldest first. A watch event, a fallback due time, or the refresh reopens one.
 	const settled = new Set<string>();
 	const fallbackDue = new Map<string, number>();
-	// Fallbacks settled only because this session owns no job; a new subscription anywhere reopens them.
+	// A new subscription can reopen fallbacks outside this session's current repository scopes.
 	const unowned = new Set<string>();
 	let refreshTicks = 0;
 	// The sorted jobs listing. An event naming a record it lacks, a top-level event, or the cache timer reads it again.
 	let listing: { readonly ids: readonly string[]; readonly known: ReadonlySet<string> } | undefined;
 	// Jobs that had left the start queue before this session began; their start is old news here.
 	const startedEarlier = new Set<string>();
-	let ownsJobs: boolean | undefined;
+	let wakeRepositories: ReadonlySet<string> | undefined;
 	let cacheExpiresAt = 0;
 	let sweeping = false;
 	const coordinator = coordinatorSignals();
@@ -305,11 +305,9 @@ export default function limenWake(pi: PiApi): void {
 		}
 		setStatus(statusBody);
 	};
-	const sessionOwns = (jobs: string) => {
-		if (ownsJobs === undefined) {
-			ownsJobs = sessionOwnsJobs(jobs, sessionId);
-		}
-		return ownsJobs;
+	const canFallback = (jobs: string, repo: string) => {
+		wakeRepositories ??= subscribedWakeRepositories(jobs, sessionId);
+		return wakeRepositories.has(repo);
 	};
 	const reopen = (id: string) => {
 		settled.delete(id);
@@ -326,7 +324,7 @@ export default function limenWake(pi: PiApi): void {
 		if (left === "open") {
 			return;
 		}
-		if (left === "fallback" && !sessionOwns(jobs)) {
+		if (left === "fallback" && !canFallback(jobs, text(join(job, "repo")))) {
 			unowned.add(id);
 		} else if (left === "fallback") {
 			// A due fallback stays open while the session is busy or muted; one inside its grace waits for its due time.
@@ -492,7 +490,10 @@ export default function limenWake(pi: PiApi): void {
 		}
 		if (
 			fallback &&
-			(completionSlots(deliveredSlots(job)).length > 0 || session.isIdle() !== true || muted || !sessionOwns(jobs))
+			(completionSlots(deliveredSlots(job)).length > 0 ||
+				session.isIdle() !== true ||
+				muted ||
+				!canFallback(jobs, repo))
 		) {
 			return false;
 		}
@@ -519,7 +520,7 @@ export default function limenWake(pi: PiApi): void {
 				return (
 					session?.isIdle() === true &&
 					!muted &&
-					sessionOwns(jobs) &&
+					canFallback(jobs, repo) &&
 					completionSlots(claimSlots(job)).every((claim) => claim === "_fallback") &&
 					completionSlots(deliveredSlots(job)).length === 0
 				);
@@ -587,7 +588,7 @@ export default function limenWake(pi: PiApi): void {
 		}
 		if (
 			fallback &&
-			(slots(deliveredSlots(job)).length > 0 || session.isIdle() !== true || muted || !sessionOwns(jobs))
+			(slots(deliveredSlots(job)).length > 0 || session.isIdle() !== true || muted || !canFallback(jobs, repo))
 		) {
 			return false;
 		}
@@ -631,7 +632,7 @@ export default function limenWake(pi: PiApi): void {
 				return (
 					session?.isIdle() === true &&
 					!muted &&
-					sessionOwns(jobs) &&
+					canFallback(jobs, repo) &&
 					slots(claimSlots(job)).every((claim) => claim === `${family}._fallback`) &&
 					slots(deliveredSlots(job)).length === 0
 				);
@@ -797,7 +798,7 @@ export default function limenWake(pi: PiApi): void {
 		try {
 			// Watch events invalidate individual records; a rolling refresh recovers missed events and manual wake repair.
 			if (Date.now() >= cacheExpiresAt) {
-				ownsJobs = undefined;
+				wakeRepositories = undefined;
 				listing = undefined;
 				cacheExpiresAt = Date.now() + CACHE_REFRESH_MS;
 			}
@@ -876,7 +877,7 @@ export default function limenWake(pi: PiApi): void {
 			return;
 		}
 		if (!filename || !path.includes("/") || /^[^/]+\/notify(?:\/subscribers(?:\/|$)|$)/.test(path)) {
-			ownsJobs = undefined;
+			wakeRepositories = undefined;
 			for (const unownedId of unowned) {
 				reopen(unownedId);
 			}
@@ -924,7 +925,7 @@ export default function limenWake(pi: PiApi): void {
 		refreshTicks = 0;
 		listing = undefined;
 		startedEarlier.clear();
-		ownsJobs = undefined;
+		wakeRepositories = undefined;
 		cacheExpiresAt = 0;
 		herdr = herdrTarget();
 		const tab = process.env.HERDR_TAB_ID?.trim();
