@@ -305,7 +305,12 @@ export default function limenWake(pi: PiApi): void {
 		}
 		setStatus(statusBody);
 	};
+	// A dedicated coordinator opts in at launch; old subscriptions cannot widen its repository.
+	const wakeRepo = process.env.LIMEN_WAKE_REPO?.trim();
 	const canFallback = (jobs: string, repo: string) => {
+		if (wakeRepo) {
+			return repo === wakeRepo;
+		}
 		wakeRepositories ??= subscribedWakeRepositories(jobs, sessionId);
 		return wakeRepositories.has(repo);
 	};
@@ -712,6 +717,9 @@ export default function limenWake(pi: PiApi): void {
 			return;
 		}
 		const job = join(jobs, id);
+		if (wakeRepo && text(join(job, "repo")) !== wakeRepo) {
+			return;
+		}
 		const own = subscribed(job, sessionId);
 		const label = text(join(job, "label")) || id;
 		const branch = text(join(job, "branch"));
@@ -999,21 +1007,24 @@ export default function limenWake(pi: PiApi): void {
 			}
 		}
 	});
-	pi.on("agent_settled", () => {
+	const settleDeliveries = (enteredOnly: boolean) => {
 		coordinator.settled();
 		for (const pending of pendingDeliveries.values()) {
-			pending.settled = true;
+			if (!enteredOnly || pending.entered) {
+				pending.settled = true;
+			}
 		}
 		confirmDeliveries();
 		activeDeliveries.clear();
 		finishedCache = undefined;
 		sweep();
-	});
+	};
+	pi.on("agent_settled", () => settleDeliveries(false));
 	// omp ends a run with agent_end and never emits agent_settled; willContinue marks a run that goes on. Pi's agent_end
 	// carries no willContinue, and its agent_settled follows. The coordinator counts the first end of each turn.
 	pi.on("agent_end", (event) => {
 		if (event && typeof event === "object" && "willContinue" in event && event.willContinue !== true) {
-			coordinator.settled();
+			settleDeliveries(true);
 		}
 	});
 	pi.on("session_shutdown", () => {

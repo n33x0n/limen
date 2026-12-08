@@ -99,7 +99,12 @@ async function turn(messages, reply, stopReason) {
 	await fire("message_end", { message: assistant });
 	await fire("turn_end", {});
 	idle = true;
-	await fire("agent_settled", {});
+	if (process.env.LIMEN_TEST_OMP_LIFECYCLE === "1") {
+		await fire("agent_end", { willContinue: true });
+		await fire("agent_end", { willContinue: false });
+	} else {
+		await fire("agent_settled", {});
+	}
 }
 let blocks = 0;
 async function block() {

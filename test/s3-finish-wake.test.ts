@@ -260,3 +260,34 @@ test("fallback wakes stay in their repository in a shared workspace", async () =
 	assert.equal(wakes(ags, agsOrphan).length, 1);
 	assert.deepEqual(wakes(gw, agsOrphan), []);
 });
+
+test("a scoped OMP coordinator ignores stale foreign subscriptions and confirms its wake", async () => {
+	const cwd = join(p.parent, "scoped-workspace");
+	await Promise.all(["gw", "workflow"].map((repo) => repository(join(cwd, repo))));
+	assert.equal(limen(p, ["workspace", "init"], { cwd }).status, 0);
+	const jobs = join(cwd, ".limen/jobs");
+	const launch = (repo: string, session: string, label: string) =>
+		spawnJob(p, "say complete", [...ROUTE, "--repo", repo, "--label", label], {
+			cwd,
+			env: { PI_SESSION_ID: session },
+		});
+	const receipt = (id: string, slot: string) => until(jobs, () => existsSync(join(jobs, id, "notify/delivered", slot)));
+	const stale = launch("workflow", "scoped", "old Workflow subscription");
+	assert.equal(waitJob(p, stale, { cwd }), "done");
+	const orphan = launch("workflow", "gone-workflow", "foreign fallback");
+	assert.equal(waitJob(p, orphan, { cwd }), "done");
+	const gw = coordinator(
+		"scoped-gw",
+		"scoped",
+		"block\n",
+		{ LIMEN_WAKE_REPO: "gw", LIMEN_WAKE_FALLBACK_MS: "50", LIMEN_TEST_OMP_LIFECYCLE: "1" },
+		cwd,
+	);
+	const own = launch("gw", "scoped", "GW direct");
+	await receipt(own, "scoped");
+	const fallback = launch("gw", "gone-gw", "GW fallback");
+	await receipt(fallback, "_fallback");
+	wokeOnce({ own, fallback }, [gw]);
+	assert.deepEqual(wakes(gw, stale), []);
+	assert.deepEqual(wakes(gw, orphan), []);
+});
