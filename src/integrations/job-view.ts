@@ -6,42 +6,84 @@ import { StringDecoder } from "node:string_decoder";
 const color = Boolean(process.stdout.isTTY && process.env.TERM !== "dumb" && process.env.NO_COLOR === undefined);
 const reset = "\x1b[0m";
 const path = /(?:\.{0,2}\/|~\/|\b[\w.-]+\/)[^\s"'`<>]+|\b[\w.-]+\.(?:ts|js|json|md|sh|py|rs)\b/;
-const tokens = new RegExp([
-	/\x1b\[[0-?]*[ -/]*[@-~]/,
-	/"(?:\\.|[^"\\])*"|'[^']*'|`[^`]*`/,
-	path,
-	/--?[\w][\w-]*/,
-	/\b(?:const|let|var|function|return|import|from|export|async|await|if|else|throw|new|true|false|null)\b/,
-	/\b(?:error|failed|failure|warning|warn|success|done|passed|think|wait|bash|read|write|edit|grep|glob|tool|result)\b/,
-	/\[limen[^\]\n]*\]/,
-	/(?:^\s*\$\s*|\b(?:node|git|npm|npx|cd|ls|cat|echo|printf|tail|rg|sed|curl)\b)/,
-	/\b\d+\b/,
-].map((pattern) => pattern.source).join("|"), "gi");
+const tokens = new RegExp(
+	[
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: Preserve ANSI already present in engine output.
+		/\x1b\[[0-?]*[ -/]*[@-~]/,
+		/"(?:\\.|[^"\\])*"|'[^']*'|`[^`]*`/,
+		path,
+		/--?[\w][\w-]*/,
+		/\b(?:const|let|var|function|return|import|from|export|async|await|if|else|throw|new|true|false|null)\b/,
+		/\b(?:error|failed|failure|warning|warn|success|done|passed|think|wait|bash|read|write|edit|grep|glob|tool|result)\b/,
+		/\[limen[^\]\n]*\]/,
+		/(?:^\s*\$\s*|\b(?:node|git|npm|npx|cd|ls|cat|echo|printf|tail|rg|sed|curl)\b)/,
+		/\b\d+\b/,
+	]
+		.map((pattern) => pattern.source)
+		.join("|"),
+	"gi",
+);
+
+function tokenCode(token: string): number {
+	if (/^["'`]/.test(token)) {
+		return 32;
+	}
+	if (path.test(token)) {
+		return 36;
+	}
+	if (/^-/.test(token)) {
+		return 33;
+	}
+	if (/^(?:error|failed|failure)$/i.test(token)) {
+		return 31;
+	}
+	if (/^(?:warn|warning)$/i.test(token)) {
+		return 33;
+	}
+	if (/^(?:success|done|passed)$/i.test(token)) {
+		return 32;
+	}
+	if (/^\[limen|^(?:think|wait|result)$/i.test(token)) {
+		return 35;
+	}
+	return 34;
+}
 
 class Syntax extends Transform {
 	private readonly decoder = new StringDecoder("utf8");
 	private pending = "";
 	private fence = false;
+	private diff = false;
 	private timer: NodeJS.Timeout | undefined;
 
 	private paint(text: string): string {
 		if (/^\s*```/.test(text)) {
 			this.fence = !this.fence;
+			this.diff = this.fence && /^\s*```(?:diff|patch)\b/.test(text);
+		} else if (!this.fence) {
+			if (/^(?:diff --git |--- |\+\+\+ |@@ )/.test(text)) {
+				this.diff = true;
+			} else if (!text.trim()) {
+				this.diff = false;
+			}
 		}
-		const base = /^(?:\+\+\+|---|@@)/.test(text) ? 36 : /^\+/.test(text) ? 32 : /^-/.test(text) ? 31 : this.fence ? 37 : 0;
-		const marker = /^[+-](?![+-])/.test(text) ? text[0] : "";
+		const base = this.diff
+			? /^(?:\+\+\+|---|@@)/.test(text)
+				? 36
+				: /^\+/.test(text)
+					? 32
+					: /^-/.test(text)
+						? 31
+						: 0
+			: this.fence
+				? 37
+				: 0;
+		const marker = this.diff && /^[+-](?![+-])/.test(text) ? text.charAt(0) : "";
 		const painted = text.slice(marker.length).replace(tokens, (token) => {
 			if (token.startsWith("\x1b")) {
 				return token;
 			}
-			const code = /^["'`]/.test(token) ? 32
-				: path.test(token) ? 36
-				: /^-/.test(token) ? 33
-				: /^(?:error|failed|failure)$/i.test(token) ? 31
-				: /^(?:warn|warning)$/i.test(token) ? 33
-				: /^(?:success|done|passed)$/i.test(token) ? 32
-				: /^\[limen|^(?:think|wait|result)$/i.test(token) ? 35 : 34;
-			return `\x1b[${code}m${token}\x1b[${base}m`;
+			return `\x1b[${tokenCode(token)}m${token}\x1b[${base}m`;
 		});
 		return `\x1b[${base}m${marker}${painted}${reset}`;
 	}
@@ -81,7 +123,7 @@ class Syntax extends Transform {
 	}
 }
 
-const child = spawn("tail", ["-n", process.argv[2] === "watch" ? "200" : "+1", "-F", "--", process.argv[3]], {
+const child = spawn("tail", ["-n", process.argv[2] === "watch" ? "200" : "+1", "-F", "--", process.argv[3] as string], {
 	stdio: ["ignore", "pipe", "inherit"],
 });
 const output = color ? child.stdout.pipe(new Syntax()) : child.stdout;
