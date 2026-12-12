@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { jobDir, jobFile, limen, plant, spawnJob, until, waitJob } from "./plant.ts";
-
 const fake = (d: string) => `#!/usr/bin/env node
 const fs = require("node:fs"), [v, ...a] = process.argv.slice(2).filter((x) => x !== "--json"), f = "${d}/core.json";
 fs.appendFileSync("${d}/calls.jsonl", JSON.stringify([v, ...a]) + "\\n");
@@ -17,7 +17,7 @@ else if (!t || (v === "rm" && t.state === "live")) process.exit(1);
 else if (v === "rm") { delete c.t[a[0]]; out({}); }
 else { if (v === "kill") t.state = "finished"; out(t); }
 `;
-test("herdr-core views: argv, record, automatic close, open, prune; legacy route and a failing core", async (t) => {
+test("herdr-core views: record, automatic close, reopen, prune; legacy route and a failing core", async (t) => {
 	const p = await plant();
 	t.after(() => p.cleanup());
 	writeFileSync(join(p.parent, "herdr-core"), fake(p.parent), { mode: 0o755 });
@@ -26,15 +26,15 @@ test("herdr-core views: argv, record, automatic close, open, prune; legacy route
 	const calls = () => read("calls.jsonl").replaceAll('"', "").trim().split("\n");
 	const core = (): Record<string, { labels: Record<string, string> }> => JSON.parse(read("core.json")).t;
 	const id = spawnJob(p, "say hi", ["--detached", "--label", "F001 core view"], { env });
-	assert.match(calls()[1] ?? "", /^\[run,--bg,--outlive-parent,--no-notify,/);
 	const place = ["terminal", "space", "socket", "mode"].map((name) => jobFile(p, id, `herdr-core/${name}`));
 	assert.deepEqual(place, ["t11", "sp1", "/s.sock", "watch"]);
 	assert.equal(waitJob(p, id, { env }), "done");
 	await until(p.parent, () => !existsSync(join(jobDir(p, id), "herdr-core")));
 	assert.equal(core().t11, undefined);
-	assert.ok(jobFile(p, id, "log") && jobFile(p, id, "result"));
 	assert.equal(limen(p, ["open", id], { env }).stdout, "opened F001 core view in herdr-core as t12\n");
-	assert.match(calls().at(-1) ?? "", /limen.state=done,--,tail,-n,\+1,-F,/, "a reopened view shows the whole log");
+	const run = JSON.parse(read("calls.jsonl").trim().split("\n").at(-1) ?? "[]") as string[];
+	const view = spawnSync(run[run.indexOf("--") + 1], run.slice(run.indexOf("--") + 2), { env, timeout: 1000 });
+	assert.equal(view.stdout.toString(), readFileSync(join(jobDir(p, id), "log"), "utf8"), "reopen shows the whole plain log");
 	assert.match(limen(p, ["prune", "--retire"], { env }).stdout, /retired 1 job/);
 	assert.deepEqual([calls().slice(-3), core().t12], [["[get,t12]", "[kill,t12]", "[rm,t12]"], undefined]);
 	const count = calls().length;

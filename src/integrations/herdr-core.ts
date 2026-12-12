@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { appendFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /**
  * A job's view in herdr-core, the daemon behind the Herdr app: one terminal that follows the job log, in the space of
@@ -59,7 +60,6 @@ export async function openCoreView(input: {
 		}
 		const id = basename(input.jobDir);
 		const labels = { "herdr.space": space, "limen.job": id, "limen.label": input.label, "limen.state": input.state };
-		const tail = input.follow ? ["-n", "200", "-F"] : ["-n", "+1", "-F"];
 		const started = call(
 			bin,
 			socket,
@@ -75,8 +75,10 @@ export async function openCoreView(input: {
 				input.cwd,
 				...Object.entries(labels).flatMap(([key, value]) => ["--label", `${key}=${value}`]),
 				"--",
-				"tail",
-				...tail,
+				process.execPath,
+				"--no-warnings",
+				fileURLToPath(new URL("./job-view.ts", import.meta.url)),
+				input.follow ? "watch" : "log",
 				`${input.jobDir}/log`,
 			],
 			10_000,
